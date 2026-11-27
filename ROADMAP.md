@@ -1,191 +1,193 @@
+**English** | [Português (Brasil)](ROADMAP.pt-BR.md)
+
 # ROADMAP — OllamaGrid
 
-Este roadmap define a evolução do projeto partindo de uma arquitetura **stateless** com rotas explícitas por backend até um modelo com sessões persistentes e, posteriormente, estado distribuído.
+This roadmap defines the project's evolution from a **stateless** architecture with explicit backend routes to persistent sessions and, eventually, distributed state.
 
 ---
 
-## Visão geral por fases
+## Phase overview
 
-| Fase | Objetivo | Persistência | Componentes-chave | Resultado esperado |
-|-----:|----------|--------------|-------------------|--------------------|
-| v1 | Operação stateless com seleção explícita de backend | Sem DB | `ollama-grid@{cpu,vulkan,rocm,cuda12,cuda}`, `ollama-grid-balancer` | Serviços independentes, backend selecionável por rota e compatibilidade básica com clientes Ollama |
-| v2 | Sessões persistentes e afinidade de backend | SQLite/Redis | `ollama-sessiond`, Nginx, backends OllamaGrid | Histórico centralizado, `session_id`, afinidade, failover e telemetria inicial |
-| v3 | Estado distribuído e recuperação semântica | PostgreSQL + Vector DB | `ollama-sessiond`, Postgres, Qdrant/Milvus/Chroma | Escala horizontal, retenção longa e contexto recuperável por embeddings |
+| Phase | Objective | Persistence | Key components | Expected outcome |
+|---:|---|---|---|---|
+| v1 | Stateless operation with explicit backend selection | No DB | `ollama-grid@{cpu,vulkan,rocm,cuda12,cuda}`, `ollama-grid-balancer` | Independent services, route-based backend selection and basic Ollama client compatibility |
+| v2 | Persistent sessions and backend affinity | SQLite/Redis | `ollama-sessiond`, Nginx, OllamaGrid backends | Centralized history, `session_id`, affinity, failover and initial telemetry |
+| v3 | Distributed state and semantic retrieval | PostgreSQL + Vector DB | `ollama-sessiond`, Postgres, Qdrant/Milvus/Chroma | Horizontal scaling, long-term retention and context retrieval using embeddings |
 
 ---
 
-## Fase v1 — Stateless com Nginx
+## Phase v1 — Stateless with Nginx
 
-**Status:** em estabilização.
+**Status:** stabilization in progress.
 
-Componentes:
+Components:
 
-- múltiplos serviços `systemd@` por backend;
-- arquivos `.conf` dedicados em `/etc/ollama-grid/`;
-- Nginx com rotas explícitas por backend;
-- backends vinculados a `127.0.0.1` por padrão;
-- exposição externa concentrada no Nginx.
+- multiple `systemd@` services, one per backend;
+- dedicated `.conf` files in `/etc/ollama-grid/`;
+- Nginx with explicit backend routes;
+- backends bound to `127.0.0.1` by default;
+- external access centralized through Nginx.
 
-### Rotas v1
+### v1 routes
 
-| Rota | Backend |
-|------|---------|
-| `/api/...` | CPU padrão |
+| Route | Backend |
+|---|---|
+| `/api/...` | Default CPU |
 | `/cpu/api/...` | CPU |
 | `/vulkan/api/...` | Vulkan |
 | `/rocm/api/...` | ROCm |
-| `/cuda12/api/...` | CUDA 12.9 legado |
-| `/cuda/api/...` | CUDA atual |
+| `/cuda12/api/...` | Legacy CUDA 12.9 |
+| `/cuda/api/...` | Current CUDA |
 
-### Benefícios
+### Benefits
 
-- Simplicidade operacional.
-- Depuração direta por backend.
-- Menor superfície de rede, porque backends escutam em localhost.
-- Compatibilidade com clientes Ollama simples via `/api/...`.
+- Operational simplicity.
+- Direct backend debugging.
+- Smaller network exposure because backends listen on localhost.
+- Compatibility with basic Ollama clients through `/api/...`.
 
-### Limitações
+### Limitations
 
-- Sem continuidade automática de conversa entre requisições se o cliente não reenviar histórico.
-- Sem afinidade automática por sessão.
-- Sem decisão inteligente por modelo, carga, memória ou disponibilidade.
-- Sem failover semântico: o Nginx apenas roteia HTTP.
+- No automatic conversation continuity between requests unless the client resends the history.
+- No automatic session affinity.
+- No intelligent selection based on model, load, memory or availability.
+- No semantic failover: Nginx only routes HTTP.
 
 ---
 
-## Fase v2 — Semi-stateful com `ollama-sessiond`
+## Phase v2 — Semi-stateful with `ollama-sessiond`
 
-**Meta:** centralizar estados de conversa via `session_id` e introduzir política de backend.
+**Goal:** centralize conversation state using `session_id` and introduce backend policies.
 
-O `ollama-sessiond` deve funcionar como middleware REST:
+`ollama-sessiond` should operate as REST middleware:
 
-1. recebe chamada do cliente;
-2. busca histórico da sessão;
-3. seleciona backend elegível;
-4. envia requisição para o backend OllamaGrid;
-5. registra resposta, latência, backend usado e metadados.
+1. Receive the client request.
+2. Retrieve session history.
+3. Select an eligible backend.
+4. Forward the request to the OllamaGrid backend.
+5. Record the response, latency, selected backend and metadata.
 
-### Persistência inicial
+### Initial persistence
 
-- SQLite para instalação local simples.
-- Redis opcional para TTL e maior desempenho.
+- SQLite for simple local installations.
+- Optional Redis for TTL and higher performance.
 
-### Esquema mínimo
+### Minimum schema
 
-Tabela `sessions`:
+`sessions` table:
 
-- `id` UUID, chave primária;
-- `created_at` timestamp;
-- `updated_at` timestamp;
-- `meta` JSON.
+- `id`: UUID, primary key;
+- `created_at`: timestamp;
+- `updated_at`: timestamp;
+- `meta`: JSON.
 
-Tabela `messages`:
+`messages` table:
 
-- `id` chave primária;
-- `session_id` referência para `sessions.id`;
-- `role` com valores `system`, `user`, `assistant` ou `tool`;
-- `content` texto;
-- `meta` JSON;
-- `ts` timestamp.
+- `id`: primary key;
+- `session_id`: reference to `sessions.id`;
+- `role`: one of `system`, `user`, `assistant` or `tool`;
+- `content`: text;
+- `meta`: JSON;
+- `ts`: timestamp.
 
-### API proposta
+### Proposed API
 
 ```text
-POST   /session                -> cria sessão; retorna {session_id}
-POST   /session/{id}/append    -> adiciona mensagem
-GET    /session/{id}/history   -> retorna messages[] pronto para Ollama
-POST   /chat                   -> usa session_id, seleciona backend e chama Ollama
-DELETE /session/{id}           -> encerra ou remove sessão
-GET    /healthz                -> healthcheck do sessiond
+POST   /session                -> creates a session; returns {session_id}
+POST   /session/{id}/append    -> appends a message
+GET    /session/{id}/history   -> returns messages[] ready for Ollama
+POST   /chat                   -> uses session_id, selects a backend and calls Ollama
+DELETE /session/{id}           -> closes or removes a session
+GET    /healthz                -> sessiond health check
 ```
 
-### Regras de roteamento v2
+### v2 routing rules
 
-- Afinidade por sessão: a primeira chamada define backend preferencial.
-- Failover: se backend falhar, escolher próximo backend elegível.
-- Política por modelo: alguns modelos podem ser restritos a backends específicos.
-- Política por capacidade: evitar CPU para modelos grandes quando GPU estiver disponível.
-
----
-
-## Fase v3 — Stateful distribuído + Vector Store
-
-**Objetivo:** ampliar persistência, observabilidade e recuperação de contexto.
-
-Componentes planejados:
-
-- PostgreSQL como persistência principal;
-- campo `jsonb` para metadados;
-- Vector DB para busca semântica;
-- pipeline de embeddings;
-- métricas e tracing.
-
-### Pipeline de contexto
-
-1. Ingestão: mensagens e documentos são fragmentados e indexados.
-2. Consulta: cada `/chat` recupera top-k fragmentos relevantes.
-3. Composição: contexto recuperado é anexado ao `messages[]`.
-4. Execução: requisição segue para backend selecionado.
+- Session affinity: the first request determines the preferred backend.
+- Failover: if a backend fails, select the next eligible backend.
+- Model policy: some models may be restricted to specific backends.
+- Capacity policy: avoid CPU for large models when a GPU is available.
 
 ---
 
-## Segurança e conformidade
+## Phase v3 — Distributed stateful architecture + Vector Store
 
-- Serviços devem rodar como `User=ollama-grid`.
-- Configurações em `/etc/ollama-grid` devem ser controladas por `root:ollama-grid`.
-- Backends devem escutar em `127.0.0.1` por padrão.
-- Publicação externa deve ocorrer somente via Nginx.
-- Usar TLS, autenticação e rate limit quando exposto fora do host local.
-- Validar tamanho de entrada, número máximo de mensagens e limites de payload.
+**Objective:** expand persistence, observability and context retrieval.
+
+Planned components:
+
+- PostgreSQL as the primary persistence layer;
+- `jsonb` field for metadata;
+- Vector DB for semantic search;
+- embedding pipeline;
+- metrics and tracing.
+
+### Context pipeline
+
+1. Ingestion: messages and documents are chunked and indexed.
+2. Query: each `/chat` retrieves the top-k relevant chunks.
+3. Composition: retrieved context is appended to `messages[]`.
+4. Execution: the request is forwarded to the selected backend.
 
 ---
 
-## Roadmap técnico imediato
+## Security and compliance
 
-### v1 — estabilização
+- Services must run as `User=ollama-grid`.
+- Configuration in `/etc/ollama-grid` must be controlled by `root:ollama-grid`.
+- Backends must listen on `127.0.0.1` by default.
+- External access must go exclusively through Nginx.
+- Use TLS, authentication and rate limiting when exposed outside the local host.
+- Validate input size, maximum message count and payload limits.
 
-- [x] Padronizar nomes `ollama-grid-*`.
-- [x] Usar `ollama-grid@<backend>` como padrão de serviço.
-- [x] Vincular backends a `127.0.0.1` por padrão.
-- [x] Definir Nginx com rotas explícitas por backend.
-- [x] Endurecer propriedade de `/etc/ollama-grid`.
-- [x] Criar patch conservador para estabilização inicial do spec RPM.
-- [ ] Aplicar localmente `packaging/ollama-grid.spec.stabilization.patch` e revisar o resultado.
-- [ ] Validar `rpmbuild -ba packaging/ollama-grid.spec` em ambiente Fedora.
-- [ ] Validar `nginx -t` em ambiente Fedora.
-- [ ] Validar `systemctl enable --now ollama-grid@cpu`.
-- [ ] Validar smoke tests por rota `/api/version`.
-- [ ] Criar release `v0.1.0-alpha` após validação local.
+---
+
+## Immediate technical roadmap
+
+### v1 — stabilization
+
+- [x] Standardize `ollama-grid-*` names.
+- [x] Use `ollama-grid@<backend>` as the service naming convention.
+- [x] Bind backends to `127.0.0.1` by default.
+- [x] Define explicit Nginx backend routes.
+- [x] Harden ownership of `/etc/ollama-grid`.
+- [x] Create a conservative patch for initial RPM spec stabilization.
+- [ ] Apply `packaging/ollama-grid.spec.stabilization.patch` locally and review the result.
+- [ ] Validate `rpmbuild -ba packaging/ollama-grid.spec` in a Fedora environment.
+- [ ] Validate `nginx -t` in a Fedora environment.
+- [ ] Validate `systemctl enable --now ollama-grid@cpu`.
+- [ ] Validate smoke tests for each `/api/version` route.
+- [ ] Create release `v0.1.0-alpha` after local validation.
 
 ### v2 — sessiond
 
-- [ ] Implementar `ollama-sessiond` mínimo.
-- [ ] Adicionar armazenamento SQLite.
-- [ ] Implementar endpoint `/chat` com `session_id`.
-- [ ] Adicionar afinidade por sessão.
-- [ ] Adicionar failover básico.
-- [ ] Empacotar `ollama-sessiond` como subpacote próprio.
+- [ ] Implement a minimal `ollama-sessiond`.
+- [ ] Add SQLite storage.
+- [ ] Implement the `/chat` endpoint with `session_id`.
+- [ ] Add session affinity.
+- [ ] Add basic failover.
+- [ ] Package `ollama-sessiond` as a separate subpackage.
 
-### v3 — persistência distribuída e busca semântica
+### v3 — distributed persistence and semantic search
 
-- [ ] Migrar persistência para PostgreSQL.
-- [ ] Introduzir Vector DB.
-- [ ] Adicionar pipeline de embeddings.
-- [ ] Adicionar métricas, tracing e dashboards.
-- [ ] Definir política de retenção/arquivamento de sessões.
-
----
-
-## Notas operacionais
-
-- Compartilhar `/var/lib/ollama-grid/models` entre backends reduz duplicação e cold-start.
-- Manter changelog registrando versão exata do Toolkit CUDA usada nos builds.
-- Executar `restorecon -Rv /etc/ollama-grid /var/lib/ollama-grid /var/log/ollama-grid` em sistemas SELinux quando necessário.
+- [ ] Migrate persistence to PostgreSQL.
+- [ ] Introduce a Vector DB.
+- [ ] Add an embedding pipeline.
+- [ ] Add metrics, tracing and dashboards.
+- [ ] Define a session retention/archiving policy.
 
 ---
 
-## Licenças
+## Operational notes
+
+- Sharing `/var/lib/ollama-grid/models` across backends reduces duplication and cold starts.
+- Maintain a changelog recording the exact CUDA Toolkit version used in builds.
+- Run `restorecon -Rv /etc/ollama-grid /var/lib/ollama-grid /var/log/ollama-grid` on SELinux systems when necessary.
+
+---
+
+## Licenses
 
 - OllamaGrid: MIT.
-- Ollama upstream: verificar a licença do código empacotado na versão usada.
-- Modelos executados pelo OllamaGrid possuem licenças próprias e independentes.
+- Upstream Ollama: check the license of the packaged source code for the version used.
+- Models executed by OllamaGrid have their own independent licenses.
