@@ -1,18 +1,20 @@
+**English** | [Português (Brasil)](ARCHITECTURE.pt-BR.md)
+
 # ARCHITECTURE — OllamaGrid
 
-Este documento descreve a arquitetura dos pacotes e serviços do OllamaGrid.
+This document describes the architecture of OllamaGrid packages and services.
 
-OllamaGrid é uma camada Fedora/COPR para empacotar e operar múltiplos backends do Ollama com serviços `systemd` separados e proxy Nginx.
+OllamaGrid is a Fedora/COPR layer for packaging and operating multiple Ollama backends with separate `systemd` services and an Nginx proxy.
 
 ---
 
-## 1) Visão atual v1 — Stateless com Nginx
+## 1) Current v1 architecture — Stateless with Nginx
 
-A fase v1 é propositalmente simples: cada backend roda como uma instância independente de `ollama-grid@.service`, e o Nginx expõe rotas explícitas para cada backend.
+Phase v1 is intentionally simple: each backend runs as an independent instance of `ollama-grid@.service`, and Nginx exposes explicit routes for each backend.
 
 ```text
 +-------------------+        HTTP        +-------------------------+
-|   Cliente / App   |  ----------------> |   ollama-grid-balancer  |
+|   Client / App    |  ----------------> |   ollama-grid-balancer  |
 +-------------------+                    |         Nginx           |
                                          +-----------+-------------+
                                                      |
@@ -25,31 +27,31 @@ A fase v1 é propositalmente simples: cada backend roda como uma instância inde
 +--------------+   +-------------+
 ```
 
-### Semântica das rotas
+### Route semantics
 
-| Rota pública | Backend interno |
+| Public route | Internal backend |
 |-------------|------------------|
-| `/api/...` | CPU padrão em `127.0.0.1:11434` |
-| `/cpu/api/...` | CPU em `127.0.0.1:11434` |
-| `/vulkan/api/...` | Vulkan em `127.0.0.1:11435` |
-| `/rocm/api/...` | ROCm em `127.0.0.1:11436` |
-| `/cuda12/api/...` | CUDA 12.9 legado em `127.0.0.1:11437` |
-| `/cuda/api/...` | CUDA atual em `127.0.0.1:11438` |
+| `/api/...` | Default CPU at `127.0.0.1:11434` |
+| `/cpu/api/...` | CPU at `127.0.0.1:11434` |
+| `/vulkan/api/...` | Vulkan at `127.0.0.1:11435` |
+| `/rocm/api/...` | ROCm at `127.0.0.1:11436` |
+| `/cuda12/api/...` | Legacy CUDA 12.9 at `127.0.0.1:11437` |
+| `/cuda/api/...` | Current CUDA at `127.0.0.1:11438` |
 
-A rota `/api/...` preserva compatibilidade com clientes simples do Ollama. As rotas com prefixo permitem depuração e seleção explícita de backend.
+The `/api/...` route preserves compatibility with basic Ollama clients. Prefixed routes allow debugging and explicit backend selection.
 
 ---
 
-## 2) Visão futura v2 — Sessiond + afinidade de backend
+## 2) Future v2 architecture — Sessiond + backend affinity
 
-A fase v2 introduz `ollama-sessiond`, uma camada REST para manter histórico e metadados de sessão.
+Phase v2 introduces `ollama-sessiond`, a REST layer for maintaining session history and metadata.
 
 ```text
 +-------------------+     /chat session_id     +-------------------+
-|   Cliente / App   | -----------------------> |  ollama-sessiond  |
+|   Client / App    | -----------------------> |  ollama-sessiond  |
 +-------------------+                          +---------+---------+
                                                         |
-                                                        | histórico / afinidade
+                                                        | history / affinity
                                                         v
                                                 +-------+-------+
                                                 | SQLite/Redis  |
@@ -63,51 +65,51 @@ A fase v2 introduz `ollama-sessiond`, uma camada REST para manter histórico e m
                                                    CPU ROCm CUDA...
 ```
 
-A responsabilidade do `sessiond` é resolver:
+The responsibilities of `sessiond` are:
 
-- persistência de histórico;
-- afinidade por sessão;
-- failover entre backends elegíveis;
-- seleção de backend por capacidade, modelo ou política;
-- métricas de latência, erro e throughput.
+- history persistence;
+- session affinity;
+- failover among eligible backends;
+- backend selection by capacity, model or policy;
+- latency, error and throughput metrics.
 
 ---
 
-## 3) Diretórios e convenções
+## 3) Directories and conventions
 
-| Recurso | Caminho |
+| Resource | Path |
 |--------|---------|
-| Units systemd | `/usr/lib/systemd/system/ollama-grid@.service` |
-| Binários por backend | `/usr/libexec/ollama-grid/<backend>/bin/` |
-| Bibliotecas por backend | `/usr/libexec/ollama-grid/<backend>/lib/ollama/` |
-| Wrappers públicos | `/usr/bin/ollama-grid-<backend>` |
-| Configs por backend | `/etc/ollama-grid/<backend>.conf` |
-| Dados/modelos | `/var/lib/ollama-grid/models` |
+| systemd units | `/usr/lib/systemd/system/ollama-grid@.service` |
+| Backend-specific binaries | `/usr/libexec/ollama-grid/<backend>/bin/` |
+| Backend-specific libraries | `/usr/libexec/ollama-grid/<backend>/lib/ollama/` |
+| Public wrappers | `/usr/bin/ollama-grid-<backend>` |
+| Backend-specific configuration | `/etc/ollama-grid/<backend>.conf` |
+| Data/models | `/var/lib/ollama-grid/models` |
 | Logs | `/var/log/ollama-grid/` |
 | Nginx | `/etc/nginx/conf.d/ollama-grid.conf` |
 
-**Usuário/Grupo:** `ollama-grid` via `sysusers.d`.
+**User/Group:** `ollama-grid` via `sysusers.d`.
 
 ---
 
-## 4) Portas padrão
+## 4) Default ports
 
-| Backend | Porta |
+| Backend | Port |
 |---------|-------|
 | CPU | `127.0.0.1:11434` |
 | Vulkan | `127.0.0.1:11435` |
 | ROCm | `127.0.0.1:11436` |
 | CUDA 12.9 | `127.0.0.1:11437` |
-| CUDA atual | `127.0.0.1:11438` |
+| Current CUDA | `127.0.0.1:11438` |
 | Nginx | `0.0.0.0:8080` |
 
 ---
 
-## 5) Notas operacionais
+## 5) Operational notes
 
-- Backends escutam em `127.0.0.1` por padrão.
-- Exposição externa deve ocorrer via Nginx.
-- Use TLS, autenticação e rate limit antes de expor fora da máquina local.
-- Remover RPATH/RUNPATH dos `.so` no build reduz acoplamento ao ambiente de compilação.
-- Em sistemas com SELinux, executar `restorecon -Rv /etc/ollama-grid /var/lib/ollama-grid /var/log/ollama-grid` após instalação, se necessário.
-- Compartilhar o diretório de modelos entre backends reduz cold-start e duplicação de disco.
+- Backends listen on `127.0.0.1` by default.
+- External access must go through Nginx.
+- Use TLS, authentication and rate limiting before exposing services outside the local machine.
+- Removing RPATH/RUNPATH from `.so` files during builds reduces coupling to the build environment.
+- On SELinux systems, run `restorecon -Rv /etc/ollama-grid /var/lib/ollama-grid /var/log/ollama-grid` after installation if necessary.
+- Sharing the model directory across backends reduces cold starts and disk duplication.
